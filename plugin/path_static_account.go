@@ -186,7 +186,9 @@ func (b *backend) pathStaticAccountDelete(ctx context.Context, req *logical.Requ
 	}
 	name := nameRaw.(string)
 
-	b.staticAccountLock.Lock()
+	if err := lockWithContext(ctx, b.staticAccountLock.TryLock); err != nil {
+		return nil, err
+	}
 	defer b.staticAccountLock.Unlock()
 
 	acct, err := b.getStaticAccount(name, ctx, req.Storage)
@@ -234,9 +236,13 @@ func (b *backend) pathStaticAccountCreate(ctx context.Context, req *logical.Requ
 
 	ctx, cancel := b.withIdentityLockTimeout(ctx)
 	defer cancel()
-	b.staticAccountLock.Lock()
+	if err := lockWithContext(ctx, b.staticAccountLock.TryLock); err != nil {
+		return nil, err
+	}
 	defer b.staticAccountLock.Unlock()
-	b.identityLock.RLock()
+	if err := lockWithContext(ctx, b.identityLock.TryRLock); err != nil {
+		return nil, err
+	}
 	defer b.identityLock.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -261,9 +267,13 @@ func (b *backend) pathStaticAccountUpdate(ctx context.Context, req *logical.Requ
 
 	ctx, cancel := b.withIdentityLockTimeout(ctx)
 	defer cancel()
-	b.staticAccountLock.Lock()
+	if err := lockWithContext(ctx, b.staticAccountLock.TryLock); err != nil {
+		return nil, err
+	}
 	defer b.staticAccountLock.Unlock()
-	b.identityLock.RLock()
+	if err := lockWithContext(ctx, b.identityLock.TryRLock); err != nil {
+		return nil, err
+	}
 	defer b.identityLock.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err

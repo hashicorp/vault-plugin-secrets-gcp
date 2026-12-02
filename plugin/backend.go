@@ -43,6 +43,10 @@ const (
 	// defaultTokenFetchTimeout bounds each OAuth token request made by cached
 	// credentials, which cannot use a request's context.
 	defaultTokenFetchTimeout = 30 * time.Second
+
+	// lockPollInterval bounds how long a request waits before checking whether
+	// a contended lock has become available.
+	lockPollInterval = 10 * time.Millisecond
 )
 
 type backend struct {
@@ -388,6 +392,26 @@ func (b *backend) ClearCaches() {
 
 func (b *backend) withIdentityLockTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, b.identityLockTimeout)
+}
+
+func lockWithContext(ctx context.Context, tryLock func() bool) error {
+	ticker := time.NewTicker(lockPollInterval)
+	defer ticker.Stop()
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if tryLock() {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 func (b *backend) clearCaches() {

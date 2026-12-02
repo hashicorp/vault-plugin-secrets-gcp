@@ -51,9 +51,13 @@ func (b *backend) pathStaticAccountRotateKey(ctx context.Context, req *logical.R
 
 	ctx, cancel := b.withIdentityLockTimeout(ctx)
 	defer cancel()
-	b.staticAccountLock.Lock()
+	if err := lockWithContext(ctx, b.staticAccountLock.TryLock); err != nil {
+		return nil, err
+	}
 	defer b.staticAccountLock.Unlock()
-	b.identityLock.RLock()
+	if err := lockWithContext(ctx, b.identityLock.TryRLock); err != nil {
+		return nil, err
+	}
 	defer b.identityLock.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err

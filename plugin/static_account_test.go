@@ -780,6 +780,53 @@ func TestStaticAccountIdentity_StalledAccountLookupTimesOutAndReleasesIdentityLo
 	b.staticAccountLock.Unlock()
 }
 
+func TestStaticAccountIdentity_WaitingForLockTimesOut(t *testing.T) {
+	for _, lockName := range []string{"identity", "static-account"} {
+		t.Run(lockName, func(t *testing.T) {
+			b, storage, _, _ := setupStaticAccountIdentityTest(t, staticIdentityConfigs(t)[0].cfg)
+			b.identityLockTimeout = 100 * time.Millisecond
+
+			var release func()
+			switch lockName {
+			case "identity":
+				b.identityLock.Lock()
+				release = b.identityLock.Unlock
+			case "static-account":
+				b.staticAccountLock.Lock()
+				release = b.staticAccountLock.Unlock
+			}
+
+			start := time.Now()
+			resp, err := b.HandleRequest(context.Background(), &logical.Request{
+				Operation: logical.CreateOperation,
+				Path:      "static-account/other",
+				Storage:   storage,
+				Data: map[string]interface{}{
+					"service_account_email": staticIdentityOtherEmail,
+					"secret_type":           SecretTypeKey,
+				},
+			})
+			elapsed := time.Since(start)
+			release()
+
+			if err == nil && resp != nil {
+				err = resp.Error()
+			}
+			require.Error(t, err)
+			assert.ErrorContains(t, err, context.DeadlineExceeded.Error())
+			assert.Less(t, elapsed, time.Second, "request should stop waiting near its lock deadline")
+
+			entry, err := storage.Get(context.Background(), "static-account/other")
+			require.NoError(t, err)
+			assert.Nil(t, entry, "timed-out request must not persist the account")
+			require.True(t, b.staticAccountLock.TryLock(), "timed-out request must release staticAccountLock")
+			b.staticAccountLock.Unlock()
+			require.True(t, b.identityLock.TryLock(), "timed-out request must release identityLock")
+			b.identityLock.Unlock()
+		})
+	}
+}
+
 func TestStaticAccountIdentity_CancelledMetadataRebuildReleasesIdentityLock(t *testing.T) {
 	b, storage, _, ctx, md := setupStaticAccountMetadataServerTest(t, staticIdentityRootEmail)
 	require.NoError(t, (&StaticAccount{

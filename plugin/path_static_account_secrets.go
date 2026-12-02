@@ -157,7 +157,9 @@ func pathStaticAccountSecretAccessToken(b *backend) *framework.Path {
 func (b *backend) pathStaticAccountSecretKey(ctx context.Context, req *logical.Request, d *framework.FieldData) (*logical.Response, error) {
 	ctx, cancel := b.withIdentityLockTimeout(ctx)
 	defer cancel()
-	b.identityLock.RLock()
+	if err := lockWithContext(ctx, b.identityLock.TryRLock); err != nil {
+		return nil, err
+	}
 	defer b.identityLock.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -199,7 +201,9 @@ func (b *backend) pathStaticAccountSecretKey(ctx context.Context, req *logical.R
 func (b *backend) pathStaticAccountAccessToken(ctx context.Context, req *logical.Request, d *framework.FieldData) (*logical.Response, error) {
 	ctx, cancel := b.withIdentityLockTimeout(ctx)
 	defer cancel()
-	b.identityLock.RLock()
+	if err := lockWithContext(ctx, b.identityLock.TryRLock); err != nil {
+		return nil, err
+	}
 	defer b.identityLock.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
