@@ -851,6 +851,65 @@ func TestStaticAccountIdentity_StalledTokenFetchReleasesIdentityLock(t *testing.
 	b.identityLock.Unlock()
 }
 
+func TestStaticAccountIdentity_StalledStaticTokenFetchReleasesIdentityLock(t *testing.T) {
+	for _, cancelRequest := range []bool{false, true} {
+		name := "times out"
+		if cancelRequest {
+			name = "request cancellation"
+		}
+		t.Run(name, func(t *testing.T) {
+			b, storage, transport, ctx := setupStaticAccountIdentityTest(t, staticIdentityConfigs(t)[0].cfg)
+			if cancelRequest {
+				b.tokenFetchTimeout = 5 * time.Second
+			} else {
+				b.tokenFetchTimeout = 200 * time.Millisecond
+			}
+			saveStaticIdentityAccount(t, ctx, storage, "other", SecretTypeAccessToken, staticIdentityOtherEmail)
+
+			stalled := make(chan struct{}, 1)
+			ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{
+				Transport: stalledTokenRoundTripper{base: transport, stalled: stalled},
+			})
+			requestCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+
+			done := make(chan struct{})
+			var resp *logical.Response
+			var err error
+			go func() {
+				defer close(done)
+				resp, err = b.HandleRequest(requestCtx, &logical.Request{
+					Operation: logical.ReadOperation,
+					Path:      "static-account/other/token",
+					Storage:   storage,
+				})
+			}()
+
+			select {
+			case <-stalled:
+			case <-done:
+				t.Fatalf("request ended before reaching the stalled token endpoint: resp=%v err=%v", resp, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("request did not reach the stalled token endpoint")
+			}
+
+			if cancelRequest {
+				cancel()
+			}
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("stalled token request did not stop")
+			}
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+			require.True(t, resp.IsError(), "token request must return an error response")
+			require.True(t, b.identityLock.TryLock(), "a stalled static token request must release identityLock")
+			b.identityLock.Unlock()
+		})
+	}
+}
+
 func TestStaticAccountIdentity_StalledImpersonationLookupDoesNotBlockOtherRequests(t *testing.T) {
 	b, storage, transport, ctx := setupStaticAccountCredentialsJSONTest(t,
 		staticIdentityImpersonatedCredentials(t, staticIdentityRootID))
@@ -1963,4 +2022,21 @@ func (tr *staticAccountIdentityTransport) unexpected(req *http.Request) (*http.R
 	tr.t.Helper()
 	tr.t.Errorf("unexpected HTTP request: %s %s%s", req.Method, req.URL.Host, req.URL.Path)
 	return nil, fmt.Errorf("unexpected mocked HTTP request")
+}
+
+type stalledTokenRoundTripper struct {
+	base    http.RoundTripper
+	stalled chan struct{}
+}
+
+func (t stalledTokenRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodPost && req.URL.String() == staticIdentityTokenURL {
+		select {
+		case t.stalled <- struct{}{}:
+		default:
+		}
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	}
+	return t.base.RoundTrip(req)
 }

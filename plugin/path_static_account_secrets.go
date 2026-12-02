@@ -211,5 +211,5 @@ func (b *backend) pathStaticAccountAccessToken(ctx context.Context, req *logical
 		return logical.ErrorResponse(err.Error()), nil
 	}
 
-	return b.secretAccessTokenResponse(ctx, req.Storage, acct.TokenGen)
+	return b.staticAccountAccessTokenResponse(ctx, req.Storage, acct.TokenGen)
 }

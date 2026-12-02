@@ -6,14 +6,50 @@ package gcpsecrets
 import (
 	"context"
 	"encoding/base64"
+	"net/http"
 	"time"
 
 	"github.com/hashicorp/errwrap"
+	"github.com/hashicorp/go-cleanhttp"
 	"github.com/hashicorp/vault/sdk/framework"
 	"github.com/hashicorp/vault/sdk/logical"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 )
+
+func (b *backend) staticAccountAccessTokenResponse(ctx context.Context, s logical.Storage, tokenGen *TokenGenerator) (*logical.Response, error) {
+	client, ok := ctx.Value(oauth2.HTTPClient).(*http.Client)
+	if !ok || client == nil {
+		client = cleanhttp.DefaultPooledClient()
+	}
+
+	timeout := b.tokenFetchTimeout
+	if client.Timeout > 0 && client.Timeout < timeout {
+		timeout = client.Timeout
+	}
+	tokenCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	tokenClient := *client
+	baseTransport := tokenClient.Transport
+	if baseTransport == nil {
+		baseTransport = http.DefaultTransport
+	}
+	tokenClient.Transport = contextBoundRoundTripper{ctx: tokenCtx, base: baseTransport}
+	tokenClient.Timeout = 0
+	tokenCtx = context.WithValue(tokenCtx, oauth2.HTTPClient, &tokenClient)
+
+	return b.secretAccessTokenResponse(tokenCtx, s, tokenGen)
+}
+
+type contextBoundRoundTripper struct {
+	ctx  context.Context
+	base http.RoundTripper
+}
+
+func (t contextBoundRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.base.RoundTrip(req.WithContext(t.ctx))
+}
 
 func (b *backend) secretAccessTokenResponse(ctx context.Context, s logical.Storage, tokenGen *TokenGenerator) (*logical.Response, error) {
 	if tokenGen == nil || tokenGen.KeyName == "" {
