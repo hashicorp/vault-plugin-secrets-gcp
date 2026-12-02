@@ -186,9 +186,7 @@ func (b *backend) pathStaticAccountDelete(ctx context.Context, req *logical.Requ
 	}
 	name := nameRaw.(string)
 
-	if err := lockWithContext(ctx, b.staticAccountLock.TryLock); err != nil {
-		return nil, err
-	}
+	b.staticAccountLock.Lock()
 	defer b.staticAccountLock.Unlock()
 
 	acct, err := b.getStaticAccount(name, ctx, req.Storage)
