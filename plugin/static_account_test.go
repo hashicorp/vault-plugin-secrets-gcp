@@ -1249,13 +1249,26 @@ func TestStaticAccountIdentity_MetadataUnchangedReusesCredentials(t *testing.T) 
 }
 
 func TestStaticAccountIdentity_MetadataFederatedIdentityIsNotServiceAccount(t *testing.T) {
-	b, storage, _, ctx, _ := setupStaticAccountMetadataServerTest(t, "test-project.svc.id.goog[namespace/service-account]")
+	b, storage, _, _, _ := setupStaticAccountMetadataServerTest(t, "test-project.svc.id.goog[namespace/service-account]")
 	clients, err := b.credentialClients(storage)
 	require.NoError(t, err)
 
-	identity, err := b.mountServiceAccountIdentity(ctx, clients)
+	identity, err := mountServiceAccountIdentity(clients)
 	require.NoError(t, err)
 	require.Empty(t, identity, "GKE workload federation identities are not IAM service accounts")
+}
+
+func TestStaticAccountIdentity_MissingMetadataIdentityFailsClosed(t *testing.T) {
+	b, _, _, _, md := setupStaticAccountMetadataServerTest(t, staticIdentityRootEmail)
+	b.credentialClient.state.identityFromMetadata = false
+	b.credentialClient.state.mountServiceAccountIdentity = ""
+	readsBefore := md.emailReads()
+
+	identity, err := mountServiceAccountIdentity(b.credentialClient)
+
+	require.ErrorContains(t, err, "credential state has no recorded metadata identity")
+	assert.Empty(t, identity)
+	assert.Equal(t, readsBefore, md.emailReads(), "must not infer identity from metadata")
 }
 
 // TestStaticAccountIdentity_MetadataTokenBoundToCheckedIdentity makes sure

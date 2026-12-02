@@ -410,7 +410,7 @@ func (b *backend) checkStaticAccountTarget(ctx context.Context, s logical.Storag
 			}
 		}
 	}
-	mountIdentity, err := b.mountServiceAccountIdentity(ctx, clients)
+	mountIdentity, err := mountServiceAccountIdentity(clients)
 	if err != nil {
 		return nil, err
 	}
@@ -501,7 +501,7 @@ func isServiceAccountUniqueID(id string) bool {
 // mountServiceAccountIdentity returns the email or unique ID of the service
 // account the GCP secrets engine authenticates as, or an empty string when the
 // credentials are known not to represent a service account.
-func (b *backend) mountServiceAccountIdentity(ctx context.Context, clients *credentialClient) (string, error) {
+func mountServiceAccountIdentity(clients *credentialClient) (string, error) {
 	if clients == nil || clients.state == nil || clients.state.credentials == nil {
 		return "", errors.New("unable to determine GCP secrets engine identity: missing credential state")
 	}
@@ -514,20 +514,10 @@ func (b *backend) mountServiceAccountIdentity(ctx context.Context, clients *cred
 
 	mountCredentials := clients.state.credentials
 	if len(mountCredentials.JSON) == 0 {
-		if clients.state.identityFromMetadata {
-			email := clients.state.mountServiceAccountIdentity
-			if email == "" {
-				return "", errors.New("unable to determine GCP secrets engine identity from metadata: empty service account email")
-			}
-			if isFederatedIdentityIdentifier(email) {
-				return "", nil
-			}
-			return email, nil
+		if !clients.state.identityFromMetadata {
+			return "", errors.New("unable to determine GCP secrets engine identity: credential state has no recorded metadata identity")
 		}
-		email, err := metadata.EmailWithContext(ctx, "default")
-		if err != nil {
-			return "", fmt.Errorf("unable to determine GCP secrets engine identity from metadata: %w", err)
-		}
+		email := clients.state.mountServiceAccountIdentity
 		if email == "" {
 			return "", errors.New("unable to determine GCP secrets engine identity from metadata: empty service account email")
 		}
