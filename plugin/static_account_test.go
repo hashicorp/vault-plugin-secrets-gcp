@@ -721,8 +721,8 @@ func TestStaticAccountIdentity_CancelledIAMCallsReleaseIdentityLock(t *testing.T
 				assert.Nil(t, resp.Secret)
 			}
 			assert.Empty(t, transport.keyCreates)
-			require.True(t, b.identityLock.TryLock(), "a canceled request must release identityLock")
-			b.identityLock.Unlock()
+			require.True(t, b.identityLock.TryAcquire(identityLockWriteWeight), "a canceled request must release identityLock")
+			b.releaseIdentityWriteLock()
 		})
 	}
 }
@@ -774,8 +774,8 @@ func TestStaticAccountIdentity_StalledAccountLookupTimesOutAndReleasesIdentityLo
 	entry, err := storage.Get(ctx, "static-account/other")
 	require.NoError(t, err)
 	assert.Nil(t, entry, "timed-out account creation must not persist the account")
-	require.True(t, b.identityLock.TryLock(), "a timed-out IAM call must release identityLock")
-	b.identityLock.Unlock()
+	require.True(t, b.identityLock.TryAcquire(identityLockWriteWeight), "a timed-out IAM call must release identityLock")
+	b.releaseIdentityWriteLock()
 	require.True(t, b.staticAccountLock.TryLock(), "a timed-out IAM call must release staticAccountLock")
 	b.staticAccountLock.Unlock()
 }
@@ -789,8 +789,8 @@ func TestStaticAccountIdentity_WaitingForLockTimesOut(t *testing.T) {
 			var release func()
 			switch lockName {
 			case "identity":
-				b.identityLock.Lock()
-				release = b.identityLock.Unlock
+				require.NoError(t, b.identityLock.Acquire(context.Background(), identityLockWriteWeight))
+				release = b.releaseIdentityWriteLock
 			case "static-account":
 				b.staticAccountLock.Lock()
 				release = b.staticAccountLock.Unlock
@@ -821,9 +821,82 @@ func TestStaticAccountIdentity_WaitingForLockTimesOut(t *testing.T) {
 			assert.Nil(t, entry, "timed-out request must not persist the account")
 			require.True(t, b.staticAccountLock.TryLock(), "timed-out request must release staticAccountLock")
 			b.staticAccountLock.Unlock()
-			require.True(t, b.identityLock.TryLock(), "timed-out request must release identityLock")
-			b.identityLock.Unlock()
+			require.True(t, b.identityLock.TryAcquire(identityLockWriteWeight), "timed-out request must release identityLock")
+			b.releaseIdentityWriteLock()
 		})
+	}
+}
+
+func TestStaticAccountIdentity_WaitingWriterBlocksNewReaders(t *testing.T) {
+	b, _, _, _ := setupStaticAccountIdentityTest(t, staticIdentityConfigs(t)[0].cfg)
+	ctx := context.Background()
+	require.NoError(t, b.acquireIdentityReadLock(ctx))
+	readerLockHeld := true
+	defer func() {
+		if readerLockHeld {
+			b.releaseIdentityReadLock()
+		}
+	}()
+
+	writerStarted := make(chan struct{})
+	writerAcquired := make(chan struct{})
+	releaseWriter := make(chan struct{}, 1)
+	defer func() {
+		select {
+		case releaseWriter <- struct{}{}:
+		default:
+		}
+	}()
+	writerErr := make(chan error, 1)
+	go func() {
+		close(writerStarted)
+		if err := b.acquireIdentityWriteLock(ctx); err != nil {
+			writerErr <- err
+			return
+		}
+		close(writerAcquired)
+		<-releaseWriter
+		b.releaseIdentityWriteLock()
+	}()
+	<-writerStarted
+	time.Sleep(20 * time.Millisecond)
+
+	readerStarted := make(chan struct{})
+	readerAcquired := make(chan struct{})
+	go func() {
+		close(readerStarted)
+		if err := b.acquireIdentityReadLock(ctx); err != nil {
+			return
+		}
+		close(readerAcquired)
+		b.releaseIdentityReadLock()
+	}()
+	<-readerStarted
+	select {
+	case <-readerAcquired:
+		t.Fatal("new reader bypassed a waiting writer")
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	b.releaseIdentityReadLock()
+	readerLockHeld = false
+	select {
+	case <-writerAcquired:
+	case err := <-writerErr:
+		t.Fatalf("waiting writer failed to acquire lock: %v", err)
+	case <-time.After(time.Second):
+		t.Fatal("waiting writer did not acquire the lock")
+	}
+	select {
+	case <-readerAcquired:
+		t.Fatal("reader acquired the lock while the writer held it")
+	case <-time.After(20 * time.Millisecond):
+	}
+	releaseWriter <- struct{}{}
+	select {
+	case <-readerAcquired:
+	case <-time.After(time.Second):
+		t.Fatal("reader did not acquire the lock after the writer released it")
 	}
 }
 
@@ -878,8 +951,8 @@ func TestStaticAccountIdentity_CancelledMetadataRebuildReleasesIdentityLock(t *t
 	}
 	require.Error(t, err)
 	assert.ErrorContains(t, err, context.Canceled.Error())
-	require.True(t, b.identityLock.TryLock(), "a canceled request must release identityLock")
-	b.identityLock.Unlock()
+	require.True(t, b.identityLock.TryAcquire(identityLockWriteWeight), "a canceled request must release identityLock")
+	b.releaseIdentityWriteLock()
 
 	md.mu.Lock()
 	md.stallEmail = false
@@ -949,8 +1022,8 @@ func TestStaticAccountIdentity_StalledTokenFetchReleasesIdentityLock(t *testing.
 	if resp != nil {
 		assert.Nil(t, resp.Secret)
 	}
-	require.True(t, b.identityLock.TryLock(), "a timed-out token fetch must release identityLock")
-	b.identityLock.Unlock()
+	require.True(t, b.identityLock.TryAcquire(identityLockWriteWeight), "a timed-out token fetch must release identityLock")
+	b.releaseIdentityWriteLock()
 }
 
 func TestStaticAccountIdentity_StalledStaticTokenFetchReleasesIdentityLock(t *testing.T) {
@@ -1006,8 +1079,8 @@ func TestStaticAccountIdentity_StalledStaticTokenFetchReleasesIdentityLock(t *te
 			require.NoError(t, err)
 			require.NotNil(t, resp)
 			require.True(t, resp.IsError(), "token request must return an error response")
-			require.True(t, b.identityLock.TryLock(), "a stalled static token request must release identityLock")
-			b.identityLock.Unlock()
+			require.True(t, b.identityLock.TryAcquire(identityLockWriteWeight), "a stalled static token request must release identityLock")
+			b.releaseIdentityWriteLock()
 		})
 	}
 }

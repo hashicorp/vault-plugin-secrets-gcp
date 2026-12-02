@@ -75,10 +75,10 @@ func (b *backend) pathConfigRotateRootWrite(ctx context.Context, req *logical.Re
 func (b *backend) rotateRootCredential(ctx context.Context, req *logical.Request) error {
 	ctx, cancel := b.withIdentityLockTimeout(ctx)
 	defer cancel()
-	if err := lockWithContext(ctx, b.identityLock.TryLock); err != nil {
+	if err := b.acquireIdentityWriteLock(ctx); err != nil {
 		return err
 	}
-	defer b.identityLock.Unlock()
+	defer b.releaseIdentityWriteLock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}

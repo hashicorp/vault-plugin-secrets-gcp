@@ -23,6 +23,7 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 	"golang.org/x/oauth2/google/externalaccount"
+	"golang.org/x/sync/semaphore"
 	"google.golang.org/api/iam/v1"
 	"google.golang.org/api/option"
 
@@ -45,8 +46,14 @@ const (
 	defaultTokenFetchTimeout = 30 * time.Second
 
 	// lockPollInterval bounds how long a request waits before checking whether
-	// a contended lock has become available.
+	// a contended static-account lock has become available.
 	lockPollInterval = 10 * time.Millisecond
+
+	// The weighted semaphore allows concurrent readers while preserving FIFO
+	// ordering when a writer is waiting.
+	identityLockCapacity    int64 = 2
+	identityLockReadWeight        = 1
+	identityLockWriteWeight       = identityLockCapacity
 )
 
 type backend struct {
@@ -57,7 +64,7 @@ type backend struct {
 	cache                *cache.Cache
 	credentialClientLock sync.Mutex
 	credentialClient     *credentialClient
-	identityLock         sync.RWMutex
+	identityLock         *semaphore.Weighted
 	// mountServiceAccountIdentityLock protects the resolved identity for an
 	// impersonated service account whose credentials use a numeric ID.
 	mountServiceAccountIdentityLock  sync.Mutex
@@ -103,6 +110,7 @@ func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 func Backend() *backend {
 	b := &backend{
 		cache:               cache.New(),
+		identityLock:        semaphore.NewWeighted(identityLockCapacity),
 		resources:           iamutil.GetEnabledResources(),
 		tokenFetchTimeout:   defaultTokenFetchTimeout,
 		identityLockTimeout: retryTimeout,
@@ -385,13 +393,32 @@ func (p *PluginIdentityTokenSupplier) SubjectToken(ctx context.Context, opts ext
 
 // ClearCaches deletes all cached clients and credentials.
 func (b *backend) ClearCaches() {
-	b.identityLock.Lock()
-	defer b.identityLock.Unlock()
+	if err := b.acquireIdentityWriteLock(context.Background()); err != nil {
+		b.Logger().Error("failed to acquire identity lock to clear caches", "error", err)
+		return
+	}
+	defer b.releaseIdentityWriteLock()
 	b.clearCaches()
 }
 
 func (b *backend) withIdentityLockTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, b.identityLockTimeout)
+}
+
+func (b *backend) acquireIdentityReadLock(ctx context.Context) error {
+	return b.identityLock.Acquire(ctx, identityLockReadWeight)
+}
+
+func (b *backend) releaseIdentityReadLock() {
+	b.identityLock.Release(identityLockReadWeight)
+}
+
+func (b *backend) acquireIdentityWriteLock(ctx context.Context) error {
+	return b.identityLock.Acquire(ctx, identityLockWriteWeight)
+}
+
+func (b *backend) releaseIdentityWriteLock() {
+	b.identityLock.Release(identityLockWriteWeight)
 }
 
 func lockWithContext(ctx context.Context, tryLock func() bool) error {

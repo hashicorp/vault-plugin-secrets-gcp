@@ -150,10 +150,10 @@ func (b *backend) pathConfigRead(ctx context.Context, req *logical.Request, data
 func (b *backend) pathConfigWrite(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
 	ctx, cancel := b.withIdentityLockTimeout(ctx)
 	defer cancel()
-	if err := lockWithContext(ctx, b.identityLock.TryLock); err != nil {
+	if err := b.acquireIdentityWriteLock(ctx); err != nil {
 		return nil, err
 	}
-	defer b.identityLock.Unlock()
+	defer b.releaseIdentityWriteLock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

@@ -238,10 +238,10 @@ func (b *backend) pathStaticAccountCreate(ctx context.Context, req *logical.Requ
 		return nil, err
 	}
 	defer b.staticAccountLock.Unlock()
-	if err := lockWithContext(ctx, b.identityLock.TryRLock); err != nil {
+	if err := b.acquireIdentityReadLock(ctx); err != nil {
 		return nil, err
 	}
-	defer b.identityLock.RUnlock()
+	defer b.releaseIdentityReadLock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -269,10 +269,10 @@ func (b *backend) pathStaticAccountUpdate(ctx context.Context, req *logical.Requ
 		return nil, err
 	}
 	defer b.staticAccountLock.Unlock()
-	if err := lockWithContext(ctx, b.identityLock.TryRLock); err != nil {
+	if err := b.acquireIdentityReadLock(ctx); err != nil {
 		return nil, err
 	}
-	defer b.identityLock.RUnlock()
+	defer b.releaseIdentityReadLock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
