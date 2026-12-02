@@ -72,10 +72,9 @@ type backend struct {
 }
 
 type credentialClient struct {
-	credentials *google.Credentials
-	state       *credentialState
-	httpClient  *http.Client
-	iamClient   *iam.Service
+	state      *credentialState
+	httpClient *http.Client
+	iamClient  *iam.Service
 }
 
 // credentialState keeps the WIF identity paired with the credentials loaded
@@ -223,9 +222,8 @@ func (b *backend) credentialClientsWithContext(ctx context.Context, s logical.St
 		b.Logger().Debug("creating oauth2 http client")
 		ctx := context.WithValue(context.Background(), oauth2.HTTPClient, cleanhttp.DefaultClient())
 		b.credentialClient = &credentialClient{
-			credentials: state.credentials,
-			state:       state,
-			httpClient:  oauth2.NewClient(ctx, state.credentials.TokenSource),
+			state:      state,
+			httpClient: oauth2.NewClient(ctx, state.credentials.TokenSource),
 		}
 	}
 

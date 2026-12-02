@@ -1005,7 +1005,7 @@ func TestStaticAccountIdentity_WIFEmailChangeClearsClients(t *testing.T) {
 	newClients, err := b.credentialClients(s)
 	require.NoError(t, err)
 	require.NotSame(t, oldClients, newClients)
-	require.NotSame(t, oldClients.credentials, newClients.credentials)
+	require.NotSame(t, oldClients.state.credentials, newClients.state.credentials)
 
 	_, err = b.checkStaticAccountTarget(context.Background(), s, &gcputil.ServiceAccountId{
 		Project: staticIdentityProject, EmailOrId: staticIdentityRootEmail,
@@ -1043,8 +1043,7 @@ func TestStaticAccountIdentity_WIFReplicationKeepsIdentityBoundToCachedClient(t 
 	_, err := b.cache.Fetch("credentials", cacheTime, func() (interface{}, error) { return oldState, nil })
 	require.NoError(t, err)
 	oldClient := &credentialClient{
-		credentials: creds,
-		state:       oldState,
+		state: oldState,
 		httpClient: &http.Client{Transport: &oauth2.Transport{
 			Source: creds.TokenSource,
 			Base:   transport,
@@ -1320,9 +1319,8 @@ func setupStaticAccountMetadataTokenTest(t *testing.T) (*backend, logical.Storag
 
 	b.credentialClientLock.Lock()
 	b.credentialClient = &credentialClient{
-		credentials: state.credentials,
-		state:       state,
-		httpClient:  &http.Client{Transport: &oauth2.Transport{Source: state.credentials.TokenSource, Base: transport}},
+		state:      state,
+		httpClient: &http.Client{Transport: &oauth2.Transport{Source: state.credentials.TokenSource, Base: transport}},
 	}
 	b.credentialClientLock.Unlock()
 	return b, storage, transport, ctx, md
@@ -1375,15 +1373,15 @@ func TestCredentialClientsTrackADCRefresh(t *testing.T) {
 	require.NoError(t, writeConfig(context.Background(), storage, config{}))
 	oldClients, err := b.credentialClients(storage)
 	require.NoError(t, err)
-	require.Contains(t, string(oldClients.credentials.JSON), staticIdentityRootEmail)
+	require.Contains(t, string(oldClients.state.credentials.JSON), staticIdentityRootEmail)
 
 	writeCredentials(staticIdentityOtherEmail)
 	b.cache.Expire("credentials")
 	newClients, err := b.credentialClients(storage)
 	require.NoError(t, err)
 	require.NotSame(t, oldClients, newClients)
-	require.NotSame(t, oldClients.credentials, newClients.credentials)
-	require.Contains(t, string(newClients.credentials.JSON), staticIdentityOtherEmail)
+	require.NotSame(t, oldClients.state.credentials, newClients.state.credentials)
+	require.Contains(t, string(newClients.state.credentials.JSON), staticIdentityOtherEmail)
 
 	iamClient, err := b.IAMAdminClient(storage)
 	require.NoError(t, err)
@@ -1599,7 +1597,7 @@ func setupStaticAccountIdentityTest(t *testing.T, cfg config) (*backend, logical
 	require.NoError(t, err)
 	client := &http.Client{Transport: &oauth2.Transport{Source: creds.TokenSource, Base: transport}}
 	b.credentialClientLock.Lock()
-	b.credentialClient = &credentialClient{credentials: creds, state: state, httpClient: client}
+	b.credentialClient = &credentialClient{state: state, httpClient: client}
 	b.credentialClientLock.Unlock()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -1768,8 +1766,7 @@ func setupStaticAccountMetadataTestWithADCFile(t *testing.T, metadataEmail, file
 	creds.TokenSource = oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fake-access-token"})
 	b.credentialClientLock.Lock()
 	b.credentialClient = &credentialClient{
-		credentials: creds,
-		state:       state,
+		state: state,
 		httpClient: &http.Client{Transport: &oauth2.Transport{
 			Source: creds.TokenSource,
 			Base:   transport,
@@ -1799,8 +1796,7 @@ func injectStaticAccountCredentialsJSON(t *testing.T, b *backend, transport *sta
 	require.NoError(t, err)
 	b.credentialClientLock.Lock()
 	b.credentialClient = &credentialClient{
-		credentials: creds,
-		state:       state,
+		state: state,
 		httpClient: &http.Client{Transport: &oauth2.Transport{
 			Source: creds.TokenSource,
 			Base:   transport,

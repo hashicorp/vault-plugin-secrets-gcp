@@ -215,7 +215,7 @@ func (b *backend) updateStaticAccount(ctx context.Context, req *logical.Request,
 		}
 		return nil, errwrap.Wrapf(fmt.Sprintf("unable to create static account, could not confirm service account %q exists: {{err}}", a.ResourceName()), err)
 	}
-	iamAdmin, err = b.checkStaticAccountTarget(ctx, req.Storage, &gcputil.ServiceAccountId{EmailOrId: gcpAcct.Email})
+	_, err = b.checkStaticAccountTarget(ctx, req.Storage, &gcputil.ServiceAccountId{EmailOrId: gcpAcct.Email})
 	if err != nil {
 		return nil, err
 	}
@@ -502,7 +502,7 @@ func isServiceAccountUniqueID(id string) bool {
 // account the GCP secrets engine authenticates as, or an empty string when the
 // credentials are known not to represent a service account.
 func (b *backend) mountServiceAccountIdentity(ctx context.Context, clients *credentialClient) (string, error) {
-	if clients == nil || clients.state == nil || clients.credentials == nil {
+	if clients == nil || clients.state == nil || clients.state.credentials == nil {
 		return "", errors.New("unable to determine GCP secrets engine identity: missing credential state")
 	}
 	if clients.state.identityFromWIFConfig {
@@ -512,7 +512,7 @@ func (b *backend) mountServiceAccountIdentity(ctx context.Context, clients *cred
 		return clients.state.mountServiceAccountIdentity, nil
 	}
 
-	mountCredentials := clients.credentials
+	mountCredentials := clients.state.credentials
 	if len(mountCredentials.JSON) == 0 {
 		if clients.state.identityFromMetadata {
 			email := clients.state.mountServiceAccountIdentity
