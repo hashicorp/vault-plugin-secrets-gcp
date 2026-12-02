@@ -60,6 +60,7 @@ type backend struct {
 	mountServiceAccountIdentityID    string
 	mountServiceAccountIdentityEmail string
 	tokenFetchTimeout                time.Duration
+	identityLockTimeout              time.Duration
 
 	// pluginEnv contains Vault version information. It is used in user-agent headers.
 	pluginEnv *logical.PluginEnvironment
@@ -97,9 +98,10 @@ func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 
 func Backend() *backend {
 	b := &backend{
-		cache:             cache.New(),
-		resources:         iamutil.GetEnabledResources(),
-		tokenFetchTimeout: defaultTokenFetchTimeout,
+		cache:               cache.New(),
+		resources:           iamutil.GetEnabledResources(),
+		tokenFetchTimeout:   defaultTokenFetchTimeout,
+		identityLockTimeout: retryTimeout,
 	}
 
 	b.Backend = &framework.Backend{
@@ -382,6 +384,10 @@ func (b *backend) ClearCaches() {
 	b.identityLock.Lock()
 	defer b.identityLock.Unlock()
 	b.clearCaches()
+}
+
+func (b *backend) withIdentityLockTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, b.identityLockTimeout)
 }
 
 func (b *backend) clearCaches() {

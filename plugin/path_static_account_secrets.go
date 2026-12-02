@@ -155,8 +155,13 @@ func pathStaticAccountSecretAccessToken(b *backend) *framework.Path {
 }
 
 func (b *backend) pathStaticAccountSecretKey(ctx context.Context, req *logical.Request, d *framework.FieldData) (*logical.Response, error) {
+	ctx, cancel := b.withIdentityLockTimeout(ctx)
+	defer cancel()
 	b.identityLock.RLock()
 	defer b.identityLock.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	acctName := d.Get("name").(string)
 	keyType := d.Get("key_type").(string)
@@ -192,8 +197,13 @@ func (b *backend) pathStaticAccountSecretKey(ctx context.Context, req *logical.R
 }
 
 func (b *backend) pathStaticAccountAccessToken(ctx context.Context, req *logical.Request, d *framework.FieldData) (*logical.Response, error) {
+	ctx, cancel := b.withIdentityLockTimeout(ctx)
+	defer cancel()
 	b.identityLock.RLock()
 	defer b.identityLock.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	acctName := d.Get("name").(string)
 

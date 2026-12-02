@@ -73,8 +73,13 @@ func (b *backend) pathConfigRotateRootWrite(ctx context.Context, req *logical.Re
 }
 
 func (b *backend) rotateRootCredential(ctx context.Context, req *logical.Request) error {
+	ctx, cancel := b.withIdentityLockTimeout(ctx)
+	defer cancel()
 	b.identityLock.Lock()
 	defer b.identityLock.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// Get the current configuration
 	cfg, err := getConfig(ctx, req.Storage)

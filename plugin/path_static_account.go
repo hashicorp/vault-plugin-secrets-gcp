@@ -232,10 +232,15 @@ func (b *backend) pathStaticAccountCreate(ctx context.Context, req *logical.Requ
 		return nil, fmt.Errorf("plugin error - parse returned unexpected nil input")
 	}
 
+	ctx, cancel := b.withIdentityLockTimeout(ctx)
+	defer cancel()
 	b.staticAccountLock.Lock()
 	defer b.staticAccountLock.Unlock()
 	b.identityLock.RLock()
 	defer b.identityLock.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	// Create and save static account with new resources.
 	if err := b.createStaticAccount(ctx, req, input); err != nil {
@@ -254,10 +259,15 @@ func (b *backend) pathStaticAccountUpdate(ctx context.Context, req *logical.Requ
 	}
 	name := nameRaw.(string)
 
+	ctx, cancel := b.withIdentityLockTimeout(ctx)
+	defer cancel()
 	b.staticAccountLock.Lock()
 	defer b.staticAccountLock.Unlock()
 	b.identityLock.RLock()
 	defer b.identityLock.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	acct, err := b.getStaticAccount(name, ctx, req.Storage)
 	if err != nil {

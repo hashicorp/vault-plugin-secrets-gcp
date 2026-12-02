@@ -14,12 +14,14 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -725,6 +727,59 @@ func TestStaticAccountIdentity_CancelledIAMCallsReleaseIdentityLock(t *testing.T
 	}
 }
 
+func TestStaticAccountIdentity_StalledAccountLookupTimesOutAndReleasesIdentityLock(t *testing.T) {
+	b, storage, transport, _ := setupStaticAccountIdentityTest(t, staticIdentityConfigs(t)[0].cfg)
+	b.identityLockTimeout = 200 * time.Millisecond
+	transport.stallLookups = true
+	transport.lookupStalled = make(chan struct{}, 1)
+
+	ctx := context.Background()
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		t.Fatal("test request unexpectedly has a deadline")
+	}
+	done := make(chan struct{})
+	var resp *logical.Response
+	var err error
+	go func() {
+		defer close(done)
+		resp, err = b.HandleRequest(ctx, &logical.Request{
+			Operation: logical.CreateOperation,
+			Path:      "static-account/other",
+			Storage:   storage,
+			Data: map[string]interface{}{
+				"service_account_email": staticIdentityOtherEmail,
+				"secret_type":           SecretTypeKey,
+			},
+		})
+	}()
+
+	select {
+	case <-transport.lookupStalled:
+	case <-done:
+		t.Fatalf("request ended before reaching the stalled IAM lookup: resp=%v err=%v", resp, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("request did not reach the stalled IAM lookup")
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stalled IAM lookup did not time out")
+	}
+
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.True(t, resp.IsError())
+	assert.Contains(t, resp.Error().Error(), context.DeadlineExceeded.Error())
+	assert.Empty(t, transport.keyCreates)
+	entry, err := storage.Get(ctx, "static-account/other")
+	require.NoError(t, err)
+	assert.Nil(t, entry, "timed-out account creation must not persist the account")
+	require.True(t, b.identityLock.TryLock(), "a timed-out IAM call must release identityLock")
+	b.identityLock.Unlock()
+	require.True(t, b.staticAccountLock.TryLock(), "a timed-out IAM call must release staticAccountLock")
+	b.staticAccountLock.Unlock()
+}
+
 func TestStaticAccountIdentity_CancelledMetadataRebuildReleasesIdentityLock(t *testing.T) {
 	b, storage, _, ctx, md := setupStaticAccountMetadataServerTest(t, staticIdentityRootEmail)
 	require.NoError(t, (&StaticAccount{
@@ -908,6 +963,43 @@ func TestStaticAccountIdentity_StalledStaticTokenFetchReleasesIdentityLock(t *te
 			b.identityLock.Unlock()
 		})
 	}
+}
+
+func TestStaticAccountTokenHTTPClientReusesConnections(t *testing.T) {
+	var newConnections atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"access_token":"fake-token","token_type":"Bearer","expires_in":3600}`)
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			newConnections.Add(1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+
+	b := Backend()
+	tokenGen := &TokenGenerator{
+		KeyName: "projects/test/serviceAccounts/test/keys/test",
+		B64KeyJSON: base64.StdEncoding.EncodeToString([]byte(staticIdentityJSON(t, map[string]string{
+			"type":           "service_account",
+			"client_email":   staticIdentityOtherEmail,
+			"private_key_id": "test-key-id",
+			"private_key":    staticIdentityPrivateKeyPEM(),
+			"token_uri":      server.URL,
+		}))),
+		Scopes: []string{iam.CloudPlatformScope},
+	}
+
+	for range 4 {
+		resp, err := b.staticAccountAccessTokenResponse(context.Background(), nil, tokenGen)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		require.False(t, resp.IsError())
+	}
+
+	require.EqualValues(t, 1, newConnections.Load(), "token requests should reuse the shared HTTP transport")
 }
 
 func TestStaticAccountIdentity_StalledImpersonationLookupDoesNotBlockOtherRequests(t *testing.T) {

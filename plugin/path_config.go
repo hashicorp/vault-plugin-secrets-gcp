@@ -148,8 +148,13 @@ func (b *backend) pathConfigRead(ctx context.Context, req *logical.Request, data
 }
 
 func (b *backend) pathConfigWrite(ctx context.Context, req *logical.Request, data *framework.FieldData) (*logical.Response, error) {
+	ctx, cancel := b.withIdentityLockTimeout(ctx)
+	defer cancel()
 	b.identityLock.Lock()
 	defer b.identityLock.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	// Check for existing config.
 	cfg, err := getConfig(ctx, req.Storage)

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/hashicorp/errwrap"
-	"github.com/hashicorp/go-cleanhttp"
 	"github.com/hashicorp/vault/sdk/framework"
 	"github.com/hashicorp/vault/sdk/logical"
 	"golang.org/x/oauth2"
@@ -20,7 +19,7 @@ import (
 func (b *backend) staticAccountAccessTokenResponse(ctx context.Context, s logical.Storage, tokenGen *TokenGenerator) (*logical.Response, error) {
 	client, ok := ctx.Value(oauth2.HTTPClient).(*http.Client)
 	if !ok || client == nil {
-		client = cleanhttp.DefaultPooledClient()
+		client = http.DefaultClient
 	}
 
 	timeout := b.tokenFetchTimeout

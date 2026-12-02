@@ -49,10 +49,15 @@ func (b *backend) pathStaticAccountRotateKey(ctx context.Context, req *logical.R
 	}
 	name := nameRaw.(string)
 
+	ctx, cancel := b.withIdentityLockTimeout(ctx)
+	defer cancel()
 	b.staticAccountLock.Lock()
 	defer b.staticAccountLock.Unlock()
 	b.identityLock.RLock()
 	defer b.identityLock.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	acct, err := b.getStaticAccount(name, ctx, req.Storage)
 	if err != nil {
