@@ -350,6 +350,33 @@ func TestStaticAccountIdentity_KnownNonServiceAccountCredentials(t *testing.T) {
 	}
 }
 
+// Impersonation URLs outside the default googleapis.com universe, or using a
+// Private Service Connect endpoint, must still be parsed and checked.
+func TestStaticAccountIdentity_ImpersonationURLHosts(t *testing.T) {
+	for _, host := range []string{
+		"iamcredentials.apis-tpclp.goog",
+		"iamcredentials-myendpoint.p.googleapis.com",
+	} {
+		t.Run(host, func(t *testing.T) {
+			b, storage, transport, ctx := setupStaticAccountIdentityTest(t, config{
+				CredentialsRaw: staticIdentityJSON(t, map[string]interface{}{
+					"type":                              "external_account",
+					"audience":                          "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/pool/providers/provider",
+					"subject_token_type":                "urn:ietf:params:oauth:token-type:jwt",
+					"token_url":                         "https://sts.googleapis.com/v1/token",
+					"service_account_impersonation_url": strings.Replace(staticIdentityImpersonationURL, "iamcredentials.googleapis.com", host, 1),
+					"credential_source":                 map[string]interface{}{"file": "/dev/null"},
+				}),
+			})
+
+			resp, err := createStaticIdentityAccountRequest(ctx, b, storage, "self-test", staticIdentityRootEmail, SecretTypeKey)
+
+			assertStaticAccountIdentityRejected(t, resp, err, transport)
+			assertStaticIdentityAccountNotStored(t, ctx, storage, "self-test")
+		})
+	}
+}
+
 // AC5: if the mount identity cannot be determined, requests fail closed.
 func TestStaticAccountIdentity_UnresolvedCredentials(t *testing.T) {
 	for _, tc := range []struct {
