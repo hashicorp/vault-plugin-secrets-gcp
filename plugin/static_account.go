@@ -5,17 +5,25 @@ package gcpsecrets
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"path"
+	"strings"
 
+	"cloud.google.com/go/compute/metadata"
 	"github.com/hashicorp/errwrap"
 	"github.com/hashicorp/go-gcp-common/gcputil"
 	"github.com/hashicorp/go-multierror"
 	"github.com/hashicorp/go-secure-stdlib/strutil"
 	"github.com/hashicorp/vault/sdk/framework"
 	"github.com/hashicorp/vault/sdk/logical"
+	"golang.org/x/oauth2/google"
 	"google.golang.org/api/iam/v1"
 )
+
+const errStaticAccountTargetsMount = "static account cannot target the GCP secrets engine's own service account"
 
 func (b *backend) getStaticAccount(name string, ctx context.Context, s logical.Storage) (*StaticAccount, error) {
 	b.Logger().Debug("getting static account from storage", "static_account_name", name)
@@ -132,6 +140,9 @@ func (b *backend) createStaticAccount(ctx context.Context, req *logical.Request,
 		Project:   gcpAcct.ProjectId,
 		EmailOrId: gcpAcct.Email,
 	}
+	if err := b.checkStaticAccountTarget(ctx, req.Storage, &acctId); err != nil {
+		return err
+	}
 
 	// Construct gcpAccountResources references. Note bindings/key are yet to be created.
 	newResources := &gcpAccountResources{
@@ -205,6 +216,9 @@ func (b *backend) updateStaticAccount(ctx context.Context, req *logical.Request,
 		}
 		return nil, errwrap.Wrapf(fmt.Sprintf("unable to create static account, could not confirm service account %q exists: {{err}}", a.ResourceName()), err)
 	}
+	if err := b.checkStaticAccountTarget(ctx, req.Storage, &a.ServiceAccountId); err != nil {
+		return nil, err
+	}
 
 	var walIds []string
 	madeChange := false
@@ -245,6 +259,173 @@ func (b *backend) updateStaticAccount(ctx context.Context, req *logical.Request,
 
 	b.tryDeleteWALs(ctx, req.Storage, walIds...)
 	return
+}
+
+// checkStaticAccountTarget rejects a static account that targets the service
+// account used by this secrets engine.
+func (b *backend) checkStaticAccountTarget(ctx context.Context, s logical.Storage, id *gcputil.ServiceAccountId) error {
+	creds, err := b.credentials(s)
+	if err != nil {
+		return err
+	}
+	cfg, err := getConfig(ctx, s)
+	if err != nil {
+		return err
+	}
+	if cfg == nil {
+		cfg = &config{}
+	}
+
+	mountIdentity, err := mountServiceAccountIdentity(ctx, cfg, creds)
+	if err != nil {
+		return err
+	}
+	if mountIdentity == "" {
+		return nil
+	}
+
+	resolveEmail := func(accountID *gcputil.ServiceAccountId) (string, error) {
+		iamAdmin, err := b.IAMAdminClient(s)
+		if err != nil {
+			return "", err
+		}
+		account, err := iamAdmin.Projects.ServiceAccounts.Get(accountID.ResourceName()).Context(ctx).Do()
+		if err != nil {
+			return "", err
+		}
+		if account.Email == "" {
+			return "", errors.New("service account lookup returned no email")
+		}
+		return account.Email, nil
+	}
+
+	targetEmail := id.EmailOrId
+	if !strings.Contains(targetEmail, "@") {
+		targetEmail, err = resolveEmail(id)
+		if err != nil {
+			return fmt.Errorf("unable to confirm service account %q for static account: %w", id.ResourceName(), err)
+		}
+	}
+	if !strings.Contains(mountIdentity, "@") {
+		if !isServiceAccountUniqueID(mountIdentity) {
+			return errors.New("unable to determine GCP secrets engine identity: invalid service account identifier")
+		}
+		mountIdentity, err = resolveEmail(&gcputil.ServiceAccountId{
+			Project:   gcpServiceAccountInferredProject,
+			EmailOrId: mountIdentity,
+		})
+		if err != nil {
+			return fmt.Errorf("unable to determine GCP secrets engine identity: %w", err)
+		}
+	}
+
+	if strings.EqualFold(targetEmail, mountIdentity) {
+		return errors.New(errStaticAccountTargetsMount)
+	}
+	return nil
+}
+
+// mountServiceAccountIdentity returns the service account email or ID used by
+// the engine, or an empty string when the credentials are not a service account.
+func mountServiceAccountIdentity(ctx context.Context, cfg *config, creds *google.Credentials) (string, error) {
+	if creds == nil {
+		return "", errors.New("unable to determine GCP secrets engine identity: missing credentials")
+	}
+	if cfg.IdentityTokenAudience != "" {
+		if cfg.ServiceAccountEmail == "" {
+			return "", errors.New("unable to determine GCP secrets engine identity: missing service account email")
+		}
+		return cfg.ServiceAccountEmail, nil
+	}
+
+	if len(creds.JSON) == 0 {
+		email, err := metadata.EmailWithContext(ctx, "default")
+		if err != nil {
+			return "", fmt.Errorf("unable to determine GCP secrets engine identity from metadata: %w", err)
+		}
+		if email == "" {
+			return "", errors.New("unable to determine GCP secrets engine identity from metadata: empty service account email")
+		}
+		if isFederatedIdentityIdentifier(email) {
+			return "", nil
+		}
+		return email, nil
+	}
+
+	var credentials struct {
+		Type             string `json:"type"`
+		ClientEmail      string `json:"client_email"`
+		ImpersonationURL string `json:"service_account_impersonation_url"`
+	}
+	if err := json.Unmarshal(creds.JSON, &credentials); err != nil {
+		return "", fmt.Errorf("unable to parse credentials: %w", err)
+	}
+	switch credentials.Type {
+	case "service_account":
+		if credentials.ClientEmail == "" {
+			return "", errors.New("unable to determine GCP secrets engine identity: service account credentials have no client_email")
+		}
+		return credentials.ClientEmail, nil
+	case "impersonated_service_account", "external_account":
+		if credentials.Type == "external_account" && credentials.ImpersonationURL == "" {
+			return "", nil
+		}
+		identity, err := impersonatedServiceAccountIdentity(credentials.ImpersonationURL)
+		if err != nil {
+			return "", err
+		}
+		return identity, nil
+	case "authorized_user", "external_account_authorized_user":
+		return "", nil
+	case "":
+		if _, err := google.ConfigFromJSON(creds.JSON); err == nil {
+			return "", nil
+		}
+		return "", errors.New("unable to determine GCP secrets engine identity: unsupported credential type")
+	default:
+		return "", errors.New("unable to determine GCP secrets engine identity: unsupported credential type")
+	}
+}
+
+func impersonatedServiceAccountIdentity(rawURL string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", fmt.Errorf("unable to parse service_account_impersonation_url: %w", err)
+	}
+	// Accept IAM Credentials hosts in any universe domain (iamcredentials.<domain>)
+	// and Private Service Connect endpoints (iamcredentials-<endpoint>.p.googleapis.com).
+	if u.Scheme != "https" || !isIAMCredentialsHost(u.Hostname()) ||
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("unable to determine GCP secrets engine identity: invalid service account impersonation URL")
+	}
+	identity, method, found := strings.Cut(path.Base(u.Path), ":")
+	if path.Base(path.Dir(u.Path)) != "serviceAccounts" ||
+		!found || method != "generateAccessToken" || identity == "" {
+		return "", errors.New("unable to determine GCP secrets engine identity: invalid service account impersonation URL")
+	}
+	return identity, nil
+}
+
+func isIAMCredentialsHost(host string) bool {
+	return strings.HasPrefix(host, "iamcredentials.") || strings.HasPrefix(host, "iamcredentials-")
+}
+
+func isServiceAccountUniqueID(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, r := range id {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isFederatedIdentityIdentifier(identity string) bool {
+	return strings.HasSuffix(identity, ".svc.id.goog") ||
+		strings.Contains(identity, ".svc.id.goog[") ||
+		strings.HasPrefix(identity, "principal://iam.googleapis.com/")
 }
 
 func (b *backend) updateBindingsForStaticAccount(ctx context.Context, req *logical.Request, a *StaticAccount, newBindings ResourceBindings) ([]string, error) {
