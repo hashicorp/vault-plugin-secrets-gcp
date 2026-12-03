@@ -105,6 +105,7 @@ func (b *backend) pathConfigWrite(ctx context.Context, req *logical.Request, dat
 	if cfg == nil {
 		cfg = &config{}
 	}
+	originalServiceAccountEmail := cfg.ServiceAccountEmail
 
 	credentialsRaw, setNewCreds := data.GetOk("credentials")
 	if setNewCreds {
@@ -129,6 +130,9 @@ func (b *backend) pathConfigWrite(ctx context.Context, req *logical.Request, dat
 	saEmail, ok := data.GetOk("service_account_email")
 	if ok {
 		cfg.ServiceAccountEmail = saEmail.(string)
+		if cfg.ServiceAccountEmail != originalServiceAccountEmail {
+			setNewCreds = true
+		}
 	}
 
 	if cfg.IdentityTokenAudience != "" && cfg.CredentialsRaw != "" {
