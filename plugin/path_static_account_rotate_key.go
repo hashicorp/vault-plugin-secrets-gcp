@@ -55,13 +55,15 @@ func (b *backend) pathStaticAccountRotateKey(ctx context.Context, req *logical.R
 	if acct == nil {
 		return logical.ErrorResponse("account '%s' not found", name), nil
 	}
-
 	if acct.SecretType != SecretTypeAccessToken {
 		return logical.ErrorResponse("cannot rotate key for non-access-token static account"), nil
 	}
 
 	if acct.TokenGen == nil {
 		return nil, fmt.Errorf("unexpected invalid account has no TokenGen")
+	}
+	if err := b.checkStaticAccountTarget(ctx, req.Storage, &acct.ServiceAccountId); err != nil {
+		return logical.ErrorResponse(err.Error()), nil
 	}
 
 	scopes := acct.TokenGen.Scopes
