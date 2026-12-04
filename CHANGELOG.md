@@ -1,3 +1,13 @@
+## v0.20.2
+### December 4, 2026
+
+* bump deps for 1.19.x release (#310)
+* backport prevent static account self targeting (#302)
+* fix generate_resources to use allow for {+name} placeholders (#303)
+* Updating x/{crypto,net,sys,text} for 1.19 (#263)
+* Backport eventual consistency patches to the 1.19 branch (#261)
+* Backport: Forward Performance Standby requests when configuring root credentials (#250)
+
 ## v0.23.1
 ### December 4, 2026
 
