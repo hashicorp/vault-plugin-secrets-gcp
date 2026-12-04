@@ -1,3 +1,10 @@
+## v0.25.2
+### December 4, 2026
+
+* bump fix (#307)
+* upgrade deps (#305)
+* Prevent static account self targeting (#300)
+
 ## v0.24.0
 ## March 18, 2026
 
