@@ -1,3 +1,10 @@
+## v0.23.1
+### December 4, 2026
+
+* Update dependencies for the GCP plugin 1.21.x release (#309)
+* backport prevent static account self targeting (#301)
+* fix generate_resources to allow {+name} placeholders (#304)
+
 ## v0.25.2
 ### December 4, 2026
 
