@@ -1,3 +1,8 @@
+## v0.25.3
+### December 5, 2026
+
+* downgrade crypto for ssh compatibility (#313)
+
 ## v0.23.1
 ### December 4, 2026
 
